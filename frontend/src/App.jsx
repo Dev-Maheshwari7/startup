@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BoardroomScene } from './components/BoardroomScene.jsx';
 import { UIOverlay } from './components/UIOverlay.jsx';
 
@@ -7,69 +7,76 @@ function App() {
   const [currentStepIndex, setCurrentStepIndex] = useState(-1);
   const [decision, setDecision] = useState(null);
   const [scenario, setScenario] = useState([]);
+  const [activeAgent, setActiveAgent] = useState(null);
   const [apiData, setApiData] = useState(null);
 
-  const startSimulation = async (topic, budget) => {
+  const startSimulation = async (objective) => {
     setSimulationState('fetching');
+    setScenario([]);
     setCurrentStepIndex(-1);
     setDecision(null);
-    setScenario([]);
-    setApiData(null);
-    
+    setActiveAgent(null);
+
     try {
-      const response = await fetch('/api/run-startup', {
+      const response = await fetch('http://localhost:8000/simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idea: topic, budget: parseFloat(budget) || 100000 })
+        body: JSON.stringify({ objective }),
       });
-      const result = await response.json();
 
-      if (result.success && result.data.steps.length > 0) {
-        setScenario(result.data.steps);
-        setApiData(result.data);  // store full data for plan detail panels
-        setSimulationState('running');
-        setCurrentStepIndex(0);
-        
-        let step = 0;
-        const interval = setInterval(() => {
-          step++;
-          if (step < result.data.steps.length) {
-            setCurrentStepIndex(step);
-          } else {
-            clearInterval(interval);
-            setSimulationState('resolved');
-            setDecision(result.data.decision);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      setSimulationState('running');
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value);
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const data = JSON.parse(line.slice(6));
+              if (data.type === 'step') {
+                setScenario(prev => [...prev, data]);
+                setCurrentStepIndex(prev => prev + 1);
+                setActiveAgent(data.agent);
+              } else if (data.type === 'final') {
+                setDecision(data.decision);
+                setApiData(data.api_data);
+                setSimulationState('resolved');
+              }
+            } catch (e) {
+              console.error("Error parsing SSE data:", e);
+            }
           }
-        }, 4000);
-      } else {
-        console.error("Simulation failed:", result);
-        setSimulationState('idle');
-        alert("Failed to run simulation. Check backend logs.");
+        }
       }
-    } catch(err) {
-        console.error("API error:", err);
-        setSimulationState('idle');
-        alert("Error connecting to backend API.");
+    } catch (error) {
+      console.error("Simulation failed:", error);
+      setSimulationState('idle');
     }
   };
 
   const currentInteraction = currentStepIndex >= 0 && scenario.length > 0 ? scenario[currentStepIndex] : null;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-boardroomDark">
+    <div className="relative w-screen h-screen overflow-hidden bg-[#020408]">
       {/* 3D Canvas Layer */}
       <div className="absolute inset-0 z-0">
         <BoardroomScene 
-          activeAgent={currentInteraction?.agent} 
-          simulationState={simulationState}
-          decision={decision}
+          simulationState={simulationState} 
+          currentInteraction={currentInteraction}
+          activeAgent={activeAgent}
         />
       </div>
 
       {/* 2D UI Overlay Layer */}
-      <div className="absolute inset-0 z-10 pointer-events-none">
+      <div className="relative z-10 w-full h-full pointer-events-none">
         <UIOverlay 
-          startSimulation={startSimulation} 
+          startSimulation={startSimulation}
           simulationState={simulationState}
           currentInteraction={currentInteraction}
           decision={decision}
